@@ -2,6 +2,7 @@ import pygame
 import sqlite3
 import hashlib
 import random
+import math
 import sys
 import os
 
@@ -10,12 +11,19 @@ WIN_W, WIN_H = 480, 640
 FPS = 60
 DB_PATH = os.path.join(os.path.dirname(__file__), "users.db")
 
-# Colors
-SKY_TOP    = (112, 197, 255)
-SKY_BOT    = (180, 230, 255)
-GROUND_COL = (222, 184, 135)
+# Colors — Neon City theme
+SKY_TOP    = (10,  6,   32)    # deep night purple
+SKY_BOT    = (28,  16,  56)    # lighter purple near horizon
+GROUND_COL = (16,  10,  30)    # dark ground
 PIPE_COL   = (83, 164, 56)
 PIPE_DARK  = (60, 120, 40)
+# Neon palette
+NEON_CYAN   = (0,   240, 255)
+NEON_PINK   = (255, 40,  170)
+NEON_PURPLE = (170, 70,  255)
+NEON_YELLOW = (255, 230, 80)
+NEON_GREEN  = (80,  255, 160)
+WINDOW_COLS = [(255, 220, 120), (120, 220, 255), (255, 140, 200), (180, 255, 180)]
 WHITE      = (255, 255, 255)
 BLACK      = (0,   0,   0)
 RED        = (220, 50,  50)
@@ -411,28 +419,99 @@ class Pipe:
         return (bird_rect.colliderect(self.top_rect) or
                 bird_rect.colliderect(self.bot_rect))
 
+    @staticmethod
+    def _crystal(surface, rect):
+        """Draw a translucent glowing crystal block."""
+        body = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+        body.fill((20, 200, 255, 60))                       # translucent cyan glass
+        sheen_w = max(4, rect.w // 5)
+        pygame.draw.rect(body, (180, 255, 255, 95),
+                         pygame.Rect(rect.w // 4, 0, sheen_w, rect.h))   # sheen
+        pygame.draw.rect(body, (255, 255, 255, 60),
+                         pygame.Rect(rect.w - rect.w // 3, 0, 3, rect.h))  # highlight
+        surface.blit(body, rect.topleft)
+        pygame.draw.rect(surface, NEON_PURPLE, rect, 3, border_radius=6)  # outer glow
+        pygame.draw.rect(surface, NEON_CYAN,   rect, 2, border_radius=6)  # bright edge
+
     def draw(self, surface):
         for rect in (self.top_rect, self.bot_rect):
-            pygame.draw.rect(surface, PIPE_COL, rect, border_radius=4)
-            pygame.draw.rect(surface, PIPE_DARK, rect, 3, border_radius=4)
-            cap = pygame.Rect(rect.x - 5, rect.bottom - 28 if rect == self.top_rect else rect.y,
-                              self.WIDTH + 10, 28)
-            pygame.draw.rect(surface, PIPE_COL, cap, border_radius=4)
-            pygame.draw.rect(surface, PIPE_DARK, cap, 3, border_radius=4)
+            self._crystal(surface, rect)
+            cap = pygame.Rect(rect.x - 6,
+                              rect.bottom - 26 if rect == self.top_rect else rect.y,
+                              self.WIDTH + 12, 26)
+            self._crystal(surface, cap)
+            pygame.draw.rect(surface, NEON_CYAN, cap, 2, border_radius=6)
 
 
-# ── Background ────────────────────────────────────────────────────────────────
-def draw_background(surface):
+# ── Background — Neon City (pre-generated star field + skyline) ───────────────
+def _gen_stars(n=80):
+    """Generate a static star field: (x, y, size, twinkle_phase)."""
+    return [(random.randint(0, WIN_W),
+             random.randint(0, WIN_H - GROUND_H - 130),
+             random.randint(1, 2),
+             random.uniform(0, 6.28)) for _ in range(n)]
+
+
+def _gen_buildings():
+    """Generate a static city skyline: list of [x, w, h, color, windows]."""
+    buildings = []
+    x = -15
+    while x < WIN_W + 30:
+        w   = random.randint(42, 72)
+        h   = random.randint(80, 200)
+        col = random.choice([(28, 18, 58), (38, 22, 70), (22, 16, 48)])
+        wins = []
+        for wy in range(14, h - 12, 18):
+            for wx in range(8, w - 8, 15):
+                if random.random() < 0.55:
+                    wins.append((wx, wy, random.choice(WINDOW_COLS)))
+        buildings.append((x, w, h, col, wins))
+        x += w + random.randint(2, 9)
+    return buildings
+
+
+_STARS     = _gen_stars()
+_BUILDINGS = _gen_buildings()
+
+
+def draw_background(surface, tick=0):
+    # Night-sky gradient
     for row in range(WIN_H - GROUND_H):
         t = row / (WIN_H - GROUND_H)
         r = int(SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * t)
         g = int(SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * t)
         b = int(SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * t)
         pygame.draw.line(surface, (r, g, b), (0, row), (WIN_W, row))
-    pygame.draw.rect(surface, GROUND_COL,
-                     pygame.Rect(0, WIN_H - GROUND_H, WIN_W, GROUND_H))
-    pygame.draw.line(surface, (180, 140, 90),
-                     (0, WIN_H - GROUND_H), (WIN_W, WIN_H - GROUND_H), 3)
+
+    # Twinkling stars
+    for (sx, sy, size, phase) in _STARS:
+        tw     = (math.sin(tick * 0.05 + phase) + 1) * 0.5     # 0..1
+        bright = int(110 + 145 * tw)
+        col    = (bright, bright, min(255, bright + 25))
+        if size == 1:
+            surface.set_at((sx, sy), col)
+        else:
+            pygame.draw.circle(surface, col, (sx, sy), size)
+
+    base_y = WIN_H - GROUND_H
+
+    # City skyline with glowing windows
+    for (bx, bw, bh, bcol, wins) in _BUILDINGS:
+        pygame.draw.rect(surface, bcol, pygame.Rect(bx, base_y - bh, bw, bh))
+        pygame.draw.line(surface, NEON_PURPLE,
+                         (bx, base_y - bh), (bx + bw, base_y - bh), 1)
+        for (wx, wy, wcol) in wins:
+            flick = (math.sin(tick * 0.04 + wx * 0.7 + wy + bx) + 1) * 0.5
+            if flick > 0.22:
+                a = flick
+                c = (int(wcol[0] * a), int(wcol[1] * a), int(wcol[2] * a))
+                pygame.draw.rect(surface, c,
+                                 pygame.Rect(bx + wx, base_y - bh + wy, 5, 7))
+
+    # Dark ground + neon strip
+    pygame.draw.rect(surface, GROUND_COL, pygame.Rect(0, base_y, WIN_W, GROUND_H))
+    pygame.draw.line(surface, NEON_CYAN, (0, base_y),     (WIN_W, base_y),     3)
+    pygame.draw.line(surface, NEON_PINK, (0, base_y + 5), (WIN_W, base_y + 5), 1)
 
 
 # ── Translucent panel helper ──────────────────────────────────────────────────
@@ -470,6 +549,7 @@ def main():
     pipes         = []
     pipe_timer    = 0
     pipe_speed    = PIPE_SPEED
+    score_pop     = 0.0        # score-flash animation (1.0 = full pop, decays)
     error_msg     = ""
     success_msg   = ""
     msg_timer     = 0
@@ -515,13 +595,14 @@ def main():
 
     # ── Helpers ───────────────────────────────────────────────────────────────
     def reset_game(char_id):
-        nonlocal bird, pipes, pipe_timer, score, pipe_speed, new_best, active_char
+        nonlocal bird, pipes, pipe_timer, score, pipe_speed, new_best, active_char, score_pop
         active_char = char_id
         bird        = Bird(char_id)
         pipes       = []
         pipe_timer  = 0
         score       = 0
         pipe_speed  = PIPE_SPEED
+        score_pop   = 0.0
         new_best    = False
 
     def set_error(msg):
@@ -584,7 +665,7 @@ def main():
             if msg_timer > 0:
                 msg_timer -= 1
 
-            draw_background(screen)
+            draw_background(screen, anim_tick)
             draw_panel(screen, PANEL_X, 140, PANEL_W, 310)
             title = font_title.render("Flappy Bird", True, GOLD)
             screen.blit(title, (WIN_W // 2 - title.get_width() // 2, 60))
@@ -633,7 +714,7 @@ def main():
             if msg_timer > 0:
                 msg_timer -= 1
 
-            draw_background(screen)
+            draw_background(screen, anim_tick)
             draw_panel(screen, PANEL_X, 140, PANEL_W, 310)
             title = font_title.render("Flappy Bird", True, GOLD)
             screen.blit(title, (WIN_W // 2 - title.get_width() // 2, 60))
@@ -664,7 +745,7 @@ def main():
             # Animation frame for previews (slow cycle)
             preview_frame = (anim_tick // 12) % 3
 
-            draw_background(screen)
+            draw_background(screen, anim_tick)
 
             # Title
             title = font_title.render("Choose Your Character", True, GOLD)
@@ -736,12 +817,14 @@ def main():
                 if not pipe.passed and pipe.top_rect.right < Bird.X:
                     pipe.passed = True
                     score += 1
+                    score_pop = 1.0                         # trigger score flash
                     if score % 5 == 0:
                         pipe_speed = min(pipe_speed + 0.4, 8.0)
                 if pipe.collides(bird.get_rect()):
                     bird.alive = False
 
             pipes = [p for p in pipes if not p.off_screen()]
+            score_pop = max(0.0, score_pop - 0.06)          # decay flash
 
             if not bird.alive:
                 new_best = score > high_score
@@ -749,15 +832,29 @@ def main():
                 high_score = get_high_score(current_user)
                 game_state = "game_over"
 
-            draw_background(screen)
+            draw_background(screen, anim_tick)
             for pipe in pipes:
                 pipe.draw(screen)
             bird.draw(screen)
 
-            score_txt = font_big.render(str(score), True, WHITE)
-            shadow    = font_big.render(str(score), True, BLACK)
-            screen.blit(shadow,    (WIN_W // 2 - score_txt.get_width() // 2 + 2, 22))
-            screen.blit(score_txt, (WIN_W // 2 - score_txt.get_width() // 2,     20))
+            # Neon score with glow + pop animation
+            num       = str(score)
+            glow_col  = NEON_YELLOW if score_pop > 0.01 else NEON_CYAN
+            base_surf = font_big.render(num, True, WHITE)
+            glow_surf = font_big.render(num, True, glow_col)
+            scale     = 1.0 + 0.6 * score_pop
+            if scale > 1.001:
+                nw = int(base_surf.get_width()  * scale)
+                nh = int(base_surf.get_height() * scale)
+                base_surf = pygame.transform.smoothscale(base_surf, (nw, nh))
+                glow_surf = pygame.transform.smoothscale(glow_surf, (nw, nh))
+            scx, scy = WIN_W // 2, 46
+            for dx, dy in [(-3, 0), (3, 0), (0, -3), (0, 3),
+                           (-2, -2), (2, 2), (2, -2), (-2, 2)]:
+                screen.blit(glow_surf, (scx - glow_surf.get_width() // 2 + dx,
+                                        scy - glow_surf.get_height() // 2 + dy))
+            screen.blit(base_surf, (scx - base_surf.get_width() // 2,
+                                    scy - base_surf.get_height() // 2))
 
             # Show active character name in HUD
             char_name = next(c["name"] for c in CHARACTERS if c["id"] == active_char)
@@ -779,7 +876,7 @@ def main():
                     error_msg = success_msg = ""
                     game_state = "login"
 
-            draw_background(screen)
+            draw_background(screen, anim_tick)
             for pipe in pipes:
                 pipe.draw(screen)
             bird.draw(screen)
